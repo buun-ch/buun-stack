@@ -485,3 +485,14 @@ The steps below are added to the Superpowers workflows in this project. They are
 - `subagent-driven-development` and `executing-plans`, after each task: when you append a task's completion to the ledger, invoke `cartonaut:design-decisions`.
 - `subagent-driven-development` and `executing-plans`, when all tasks are complete (before the final whole-branch review, or before you report the work done when there is none): invoke `cartonaut:design-decisions`, then `cartonaut:spec`, then `cartonaut:review-guide`, then run the final review with `ce-code-review`, as a whole-branch review from the branch's merge base to HEAD. Each of these skills hands off to the next.
 - `subagent-driven-development` and `executing-plans`, at finish (after the final review and its fixes, when there is a final review): invoke `cartonaut:design-decisions` once more, before you delete the plan's workspace. This call is unconditional: make it even when the final review produced no rulings or you think there is nothing to record, because the skill decides that, not you. Do not delete the workspace until it has run.
+
+### Work Location for Feature Work
+
+Each new feature is built in its own git worktree under `./worktrees/`, and a new Claude session started in that worktree carries out the work. This is the project's work-location rule for `cartonaut:plan`: the work location is a single repository (the worktree), and the PLAN location below overrides `.cartonaut/PLAN.md`.
+
+- The brainstorming session runs in the main checkout at the repository root and stays there. When `cartonaut:plan` secures the work location, create the worktree with `git worktree add` from the repository root instead of invoking `using-git-worktrees`. Do not use `EnterWorktree` or any other native worktree tool, and do not move the current session into the worktree.
+- Path and branch follow the existing worktrees: `git worktree add worktrees/feat/<topic> -b feat/<topic> main`, where `<topic>` is a short kebab-case name. If the worktree already exists for this work, reuse it.
+- Prepare the worktree so recipes run there: symlink the main checkout's `.env.local` into it (`ln -s "$(pwd)/.env.local" worktrees/feat/<topic>/.env.local`, run from the repository root), then run `mise trust` inside the worktree.
+- Save the PLAN at the worktree root: `worktrees/feat/<topic>/PLAN.md` (or `PLAN-<topic>.md` if `PLAN.md` already exists there). TASKS goes next to it, as the rules above say. Both are gitignored; never commit them.
+- After the user approves the PLAN, give the command `cd worktrees/feat/<topic> && claude` and the sentence `Execute <absolute path to the PLAN>.`, then stop. The execution session works only inside that worktree.
+- At finish, the execution session removes the worktree (`git worktree remove`) only after the final `cartonaut:design-decisions` call and after the user has chosen how to integrate the branch. The PLAN and TASKS are deleted with it.

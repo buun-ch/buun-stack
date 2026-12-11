@@ -144,4 +144,5 @@ dist
 vllm/models.yaml
 .claude/settings.local.json
 PLAN*.md
+TASKS*.md
 /worktrees/
