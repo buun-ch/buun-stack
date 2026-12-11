@@ -94,7 +94,7 @@ install:
 
     helm upgrade --install rustfs ${RUSTFS_CHART} \
         --version ${RUSTFS_CHART_VERSION} -n ${RUSTFS_NAMESPACE} --create-namespace --wait=legacy \
-        -f rustfs-values.yaml
+        --server-side=true --force-conflicts -f rustfs-values.yaml
 
     kubectl patch deployment rustfs -n ${RUSTFS_NAMESPACE} --type merge \
         -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
@@ -193,11 +193,21 @@ create-user user='' bucket='':
     ENDPOINT="http://rustfs.${RUSTFS_NAMESPACE}:9000"
     if helm status external-secrets -n ${EXTERNAL_SECRETS_NAMESPACE} &>/dev/null; then
         echo "Storing credentials in Vault..."
-        just vault::put rustfs/users/${USER} \
+        if ! just vault::put "rustfs/users/${USER}" \
             access_key="${USER}" \
             secret_key="${SECRET}" \
             bucket="${BUCKET}" \
-            endpoint="${ENDPOINT}"
+            endpoint="${ENDPOINT}"; then
+            {
+                echo "WARNING: user ${USER} was created but its credentials could not be stored in Vault."
+                echo "  Access Key: ${USER}"
+                echo "  Secret Key: ${SECRET}"
+                echo "  Bucket: ${BUCKET}"
+                echo "  Endpoint: ${ENDPOINT}"
+                echo "Save these now, or remove the user with 'rc admin user rm' and the policy with 'rc admin policy rm' before retrying."
+            } >&2
+            exit 1
+        fi
         echo "Credentials stored in Vault at: rustfs/users/${USER}"
     else
         echo "RustFS credentials for ${USER}:"

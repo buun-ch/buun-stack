@@ -50,7 +50,7 @@ Every `install` generates a new root secret key, so afterwards you must update a
 Chart versions 0.12 and later no longer set `strategy: Recreate` on the Deployment. With the default rolling update, the old and new pods would open the same RWO data volume at once. To prevent that, `install` does the following:
 
 - Scales an existing `rustfs` Deployment to 0 and waits for its pod to be deleted
-- Runs `helm upgrade --install`
+- Runs `helm upgrade --install` with server-side apply and `--force-conflicts`, so Helm takes `.spec.replicas` back from the scale-down step
 - Patches the Deployment strategy back to `Recreate`
 
 Expect a short downtime every time you run `install`. Running `helm upgrade` by hand skips these steps.
