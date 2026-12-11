@@ -2,7 +2,7 @@
 
 HelixDB is a database for graph, vector, and full-text search. This module runs it as a single pod that keeps the database in S3-compatible object storage (RustFS or MinIO) and uses a local volume as a disk cache. It is deployed with the chart in `charts/helixdb` (image `ghcr.io/helixdb/helixdb:v0.0.22`).
 
-The open source edition has no authentication or TLS, so the module exposes it inside the cluster only, with no Ingress, and restricts which namespaces can connect.
+> **Important:** The open source edition has no authentication or TLS, and no per-application isolation such as separate databases or namespaces: one instance holds a single graph, and any client that can reach it can read and write all of it. The module therefore exposes it inside the cluster only, with no Ingress, and restricts which namespaces can connect. See [Access Control](#access-control) before you share an instance between applications.
 
 The reasons behind these choices are in the [HelixDB section of the design decisions](../docs/design-decisions.md#helixdb).
 
@@ -121,6 +121,15 @@ just helixdb::list-allowed-namespaces
 ```
 
 Every pod in an allowed namespace can read and write all data.
+
+### No per-application isolation
+
+HelixDB has no databases, schemas, or namespaces inside an instance, and the HTTP API takes no database selector. Every application connected to the same instance shares one graph. The tenant databases in the HelixDB documentation belong to Helix Cloud, whose gateway selects the database from a request header; the open source server has no such gateway.
+
+There are two ways to keep applications apart:
+
+- Run one instance per application. Each instance has its own data and its own NetworkPolicy, so this is the only way to control access per application. Instances can share a bucket if each uses its own prefix (`storage.s3.dbPath` in the chart). The module installs a single instance in `HELIXDB_NAMESPACE`, so a second one needs its own namespace and values.
+- Share one instance and tag the data. Put a property such as `tenant_id` on every node and edge, create an equality index on it, and filter every query by it. Vector and text indexes can be partitioned by a tenant property. Only the application enforces this separation, and any client that can connect can still read and write every tenant's data.
 
 ## Connecting
 
@@ -340,5 +349,6 @@ just vault::delete helixdb/minio           # MinIO
 ## Limitations
 
 - No authentication or TLS; the NetworkPolicy is the only access control
+- No per-application isolation; all clients share one graph (see [No per-application isolation](#no-per-application-isolation))
 - A single replica, so there is no high availability
 - No metrics endpoint, so there is no Prometheus ServiceMonitor
