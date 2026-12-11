@@ -10,3 +10,7 @@ cache:
 
 persistence:
   size: {{ .Env.HELIXDB_CACHE_SIZE }}
+
+extraEnv:
+  - name: HELIX_TELEMETRY_LEVEL
+    value: "off"
