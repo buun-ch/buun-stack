@@ -43,6 +43,8 @@ The stack uses the community
 
 To upgrade, run `just rustfs::install` again.
 
+Every `install` generates a new root secret key, so afterwards you must update anything that uses the root credentials, such as a Lakekeeper warehouse created with them; users made by `create-user` keep their own keys and are not affected.
+
 > **Upgrading from a beta release is one-way.** Run `just rustfs::backup` before the first `just rustfs::install` on 1.0.x. You cannot roll back to a beta release, and upstream's upgrade CI only tests upgrades from rc.5, 1.0.1, and 1.0.4, so upgrading from `1.0.0-beta.8` to `1.0.7` is untested upstream. No manual migration step is needed.
 
 Chart versions 0.12 and later no longer set `strategy: Recreate` on the Deployment. With the default rolling update, the old and new pods would open the same RWO data volume at once. To prevent that, `install` does the following:
