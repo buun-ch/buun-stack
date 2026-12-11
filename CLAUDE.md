@@ -21,7 +21,7 @@ just                   # Show all available commands
 - **Module Structure**: Justfiles are organized by modules (e.g., `just keycloak::admin-password`)
 - **List All Recipes**: Run `just` to display all available recipes across modules
 - **Module-Specific Help**: Run `just <module>` (e.g., `just keycloak`) to show recipes for that module
-- **Execution Location**: ALWAYS run all recipes from the top directory (buun-stack root)
+- **Execution Location**: Run all recipes from the top directory (buun-stack root)
 - **Recipe Parameters**: Recipe parameters are passed as **positional arguments**, not named arguments
 
 **Parameter Passing Examples:**
@@ -62,7 +62,8 @@ just k8s::setup-oidc-auth      # Enable k8s OIDC auth
 ```bash
 just prometheus::install       # Install kube-prometheus-stack (Prometheus + Grafana + Alertmanager)
 just prometheus::setup-oidc    # Configure Grafana OIDC with Keycloak
-# Future: Jaeger and OpenTelemetry Collector
+just loki::install             # Log aggregation (Loki)
+just tempo::install            # Distributed tracing (Tempo)
 ```
 
 ### Common Operations
@@ -99,11 +100,7 @@ kubectl --context <host>-oidc get nodes       # Test OIDC auth
 
 ### In-Cluster Service Access (Telepresence)
 
-Recipes that reach a service via its in-cluster DNS name (`*.svc.cluster.local`)
-require an active `telepresence connect` from the local machine. Any such recipe
-MUST call `just utils::check-telepresence` as its first step (right after
-`set -euo pipefail`) so it fails fast with a clear message instead of an opaque
-`curl` "could not resolve host" error.
+Recipes that reach a service via its in-cluster DNS name (`*.svc.cluster.local`) require an active `telepresence connect` from the local machine. Any such recipe MUST call `just utils::check-telepresence` as its first step (right after `set -euo pipefail`) so it fails fast with a clear message instead of an opaque `curl` "could not resolve host" error.
 
 ```just
 my-recipe:
@@ -113,11 +110,8 @@ my-recipe:
     curl -s "http://myservice.${MY_NAMESPACE}.svc.cluster.local:8080/..."
 ```
 
-- The shared implementation lives in `utils/justfile` (`check-telepresence`).
-  Do NOT re-implement it per module; always call `just utils::check-telepresence`.
-- It greps for `Traffic Manager: Connected` in `telepresence status` output —
-  `telepresence status` exits 0 even when disconnected, so the exit code alone is
-  not a reliable check.
+- The shared implementation lives in `utils/justfile` (`check-telepresence`). Do NOT re-implement it per module; always call `just utils::check-telepresence`.
+- It greps for `Traffic Manager: Connected` in `telepresence status` output — `telepresence status` exits 0 even when disconnected, so the exit code alone is not a reliable check.
 
 ### Resource Management
 
@@ -146,7 +140,7 @@ Only fall back to **baseline** level if the application specifically requires ad
 
 - Justfile manages environment variables and their default values at the top using `export VAR := env("VAR", "default")`
 - Gomplate templates access variables using `{{ .Env.VAR }}`
-- **IMPORTANT**: Variables exported at the top of justfile are automatically available to all recipes - do NOT use `export` again inside recipes
+- Variables exported at the top of the justfile are already available to every recipe, so don't `export` them again inside recipes
 
 **Conditional Rendering Rules:**
 
@@ -237,18 +231,9 @@ spec:
 
 **Requirements:** (1) Namespace label `buun.channel/enable-monitoring=true`, (2) ServiceMonitor label `release=kube-prometheus-stack`, (3) Deploy after helm install.
 
-**MONITORING_ENABLED values:** Only `"true"` (enabled) or `""` (disabled). NEVER use
-`"false"` — templates that use the truthiness check `{{- if .Env.MONITORING_ENABLED }}`
-treat the non-empty string `"false"` as enabled. When a template needs a literal boolean,
-render it explicitly: `enabled: {{ if .Env.MONITORING_ENABLED }}true{{ else }}false{{ end }}`.
+**MONITORING_ENABLED values:** Only `"true"` (enabled) or `""` (disabled). NEVER use `"false"` — templates that use the truthiness check `{{- if .Env.MONITORING_ENABLED }}` treat the non-empty string `"false"` as enabled. When a template needs a literal boolean, render it explicitly: `enabled: {{ if .Env.MONITORING_ENABLED }}true{{ else }}false{{ end }}`.
 
-**Fail fast:** Any recipe that renders a ServiceMonitor MUST call
-`just utils::check-monitoring "${MONITORING_ENABLED}"` right after the prompt block and
-before creating any resources. It errors with an actionable message when
-`MONITORING_ENABLED=true` but kube-prometheus-stack (and thus the
-`monitoring.coreos.com/v1` CRDs) is not installed — otherwise `helm install` fails late
-with an opaque "no matches for kind ServiceMonitor" error after users/databases/OIDC
-clients have already been created.
+**Fail fast:** Any recipe that renders a ServiceMonitor MUST call `just utils::check-monitoring "${MONITORING_ENABLED}"` right after the prompt block and before creating any resources. It errors with an actionable message when `MONITORING_ENABLED=true` but kube-prometheus-stack (and thus the `monitoring.coreos.com/v1` CRDs) is not installed — otherwise `helm install` fails late with an opaque "no matches for kind ServiceMonitor" error after users/databases/OIDC clients have already been created.
 
 ### Authentication Flow
 
@@ -331,7 +316,7 @@ The credential storage approach depends on the type of secret and whether Extern
    ```
 
 3. **Helm Values Secret References**:
-   - When Helm charts support referencing external Secrets (via `existingSecret`, `secretName`, etc.), ALWAYS use this pattern
+   - When Helm charts support referencing external Secrets (via `existingSecret`, `secretName`, etc.), use this pattern
    - Create the Secret using External Secrets (preferred) or directly as Kubernetes Secret
    - Reference the Secret in Helm values instead of embedding credentials
 
@@ -400,20 +385,17 @@ When adding new services:
 ### Helm Chart Installation Guidelines
 
 1. **Helm Values Modification**:
-   - **MANDATORY**: Read the complete official values.yaml file BEFORE making any changes
-   - **MANDATORY**: Check template files to understand how configuration values are used
-   - **MANDATORY**: Look for existing working examples in the official documentation
-   - **MANDATORY**: Test each configuration change incrementally, not all at once
-   - When external database integration is needed, search for "external", "existing", "secret"
-patterns in values.yaml
+   - Before changing values, read the chart's complete official values.yaml and the templates that consume the keys you touch: Helm usually ignores an unknown key without an error
+   - Look for existing working examples in the official documentation
+   - Change one setting at a time and test it before the next
+   - When external database integration is needed, search for "external", "existing", "secret" patterns in values.yaml
    - Never assume configuration structure - always verify against official sources
    - If unsure about a configuration, ask the user to provide official documentation links
 
 2. **Debugging Approach**:
-   - When Helm deployments fail, ALWAYS check the generated Secret/ConfigMap contents first
+   - When Helm deployments fail, check the generated Secret/ConfigMap contents first
    - Compare expected vs actual configuration values using kubectl describe/get
-   - Check pod logs and environment variables to understand what the application is actually
-receiving
+   - Check pod logs and environment variables to understand what the application is actually receiving
    - Test database connectivity separately before assuming chart configuration issues
 
 3. **Resource Creation Consistency**:
@@ -426,28 +408,28 @@ receiving
    - NEVER restart or reinstall these components without explicit user approval
    - These services are critical to the entire stack's operation
 
+## Code Search
+
+When searching TypeScript or Python code for structure (function definitions, call sites, imports), use the `ast-grep` skill. For justfiles, gomplate templates, and shell scripts, use plain text search: ast-grep has no grammar for just, and gomplate's `{{ }}` breaks YAML parsing.
+
 ## Code Style
 
 - Indent lines with 4 spaces
 - Do not use trailing whitespace
 - It must pass the command: `just --fmt --check --unstable`
 - Follow existing Justfile patterns
-- Only write code comments when necessary, as the code should be self-explanatory
-  (Avoid trivial comment for each code block)
+- Only write code comments when necessary, as the code should be self-explanatory (Avoid trivial comment for each code block)
 - Write output messages and code comments in English
 
 ### Gitignored Files
 
-Files ignored by `.gitignore` (e.g., `PLAN*.md` working notes) are local-only and
-do not exist for other users of the repository. Never reference them in anything
-that gets committed:
+Files ignored by `.gitignore` (e.g., `PLAN*.md` working notes) are local-only and do not exist for other users of the repository. Never reference them in anything that gets committed:
 
 - Code comments, justfile recipes, templates, and scripts
 - Documentation (`README.md`, `docs/`, module READMEs)
 - Commit messages and pull request descriptions
 
-If information from such a file is needed, write the relevant content directly
-into the committed file instead of linking or pointing to the ignored file.
+If information from such a file is needed, write the relevant content directly into the committed file instead of linking or pointing to the ignored file.
 
 ### Markdown Style
 
@@ -478,7 +460,28 @@ When writing Markdown documentation:
    ```
 
 2. **Always validate with markdownlint-cli2**:
-   - Run from the project root directory to use `.markdownlint.yaml` config:
-     `cd <top-dir> && markdownlint-cli2 <relative-path>`
+   - Run from the project root directory to use `.markdownlint.yaml` config: `cd <top-dir> && markdownlint-cli2 <relative-path>`
    - Fix all linting errors to ensure consistent formatting
    - Pay attention to code block language specifications (MD040) and list formatting (MD029)
+
+3. **Do not hard-wrap.** One paragraph, list item, or table row is one line, however long — never insert a newline mid-paragraph to hold some column width. `line-length` is disabled in `.markdownlint.yaml` for this reason; let the editor soft-wrap. Line breaks belong only where the document structure has one: between paragraphs, between list items, before and after a fenced block.
+
+4. **Keep tables readable.** A table is for short cells in a few columns. When one would need too many columns, or cells that run to whole sentences, change the shape instead of squeezing it in: use a list when the rows are really items with a description, and split one table into several under their own headings when that makes it clearer.
+
+5. **Revise the prose before finishing.** After writing or substantially editing a document, revise English prose with the `humanizer:humanizer` skill and Japanese prose with the `yomiyasu:yomiyasu` skill, then run markdownlint-cli2 on the result.
+
+## Cartonaut
+
+This project uses the Cartonaut plugin on top of Superpowers. Where a Cartonaut skill and a skill from another plugin disagree, follow Cartonaut; these project instructions take precedence over those skills.
+
+Terms: Superpowers' "spec" or "design doc" is the PLAN (`PLAN.md`); its "plan" (written by writing-plans) is TASKS (`TASKS.md`).
+
+The steps below are added to the Superpowers workflows in this project. They are required whenever those workflows run, whatever the size of the change:
+
+- When this section is new, or a Cartonaut skill reports a missing prerequisite: invoke `cartonaut:setup`.
+- `brainstorming`: right before writing the design doc, invoke `cartonaut:plan`. After the user approves the PLAN, do not invoke writing-plans in this session; tell the user how to start the execution session, and stop.
+- `writing-plans`: save TASKS in the same directory as its PLAN, named after it: `PLAN.md` gives `TASKS.md`, and `PLAN-<topic>.md` gives `TASKS-<topic>.md`. Write the absolute path of the PLAN on its `**Spec:**` line.
+- Executing a PLAN (the user asks you to execute `PLAN.md`, or to carry out its work) when no TASKS file matching that PLAN exists next to it: invoke `writing-plans` first to write TASKS, then execute TASKS with `subagent-driven-development` or `executing-plans`. Do not execute the PLAN directly.
+- `subagent-driven-development` and `executing-plans`, after each task: when you append a task's completion to the ledger, invoke `cartonaut:design-decisions`.
+- `subagent-driven-development` and `executing-plans`, when all tasks are complete (before the final whole-branch review, or before you report the work done when there is none): invoke `cartonaut:design-decisions`, then `cartonaut:spec`, then `cartonaut:review-guide`, then run the final review with `ce-code-review`, as a whole-branch review from the branch's merge base to HEAD. Each of these skills hands off to the next.
+- `subagent-driven-development` and `executing-plans`, at finish (after the final review and its fixes, when there is a final review): invoke `cartonaut:design-decisions` once more, before you delete the plan's workspace. This call is unconditional: make it even when the final review produced no rulings or you think there is nothing to record, because the skill decides that, not you. Do not delete the workspace until it has run.
