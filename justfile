@@ -18,6 +18,7 @@ mod env
 mod external-secrets
 mod falkordb
 mod goldilocks
+mod helixdb
 mod keycloak
 mod jupyterhub
 mod k8s

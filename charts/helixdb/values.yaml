@@ -1,0 +1,118 @@
+# Default values for helixdb.
+
+image:
+  repository: ghcr.io/helixdb/helixdb
+  pullPolicy: IfNotPresent
+  # Image tag. Defaults to .Chart.AppVersion when empty.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+storage:
+  s3:
+    # S3 bucket that holds the database. Required.
+    bucket: ""
+    region: us-east-1
+    # S3 endpoint (for example http://minio.minio.svc.cluster.local:9000).
+    # AWS_ENDPOINT is not set when empty.
+    endpoint: ""
+    # Allow plain HTTP to the endpoint. AWS_ALLOW_HTTP is set to "true" when enabled.
+    allowHttp: false
+    # Path inside the bucket where the database lives.
+    dbPath: db/
+    # Name of an existing Secret holding the S3 credentials. Required.
+    existingSecret: ""
+    # Keys inside that Secret.
+    accessKeyIdKey: AWS_ACCESS_KEY_ID
+    secretAccessKeyKey: AWS_SECRET_ACCESS_KEY
+
+cache:
+  # Size of the on-disk cache in bytes. HELIX_DISK_CACHE_BYTES is not set when empty.
+  sizeBytes: ""
+
+persistence:
+  # Back the disk cache with a PersistentVolumeClaim. When disabled the cache is an emptyDir.
+  enabled: true
+  # Storage class of the cache volume. Uses the cluster default when empty.
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 20Gi
+
+networkPolicy:
+  enabled: true
+  # Namespaces carrying these labels may reach HelixDB, in addition to pods of the release namespace.
+  allowedNamespaceLabels:
+    buun.channel/helixdb-access: "true"
+  # Extra ingress rules, appended verbatim.
+  extraIngress: []
+
+terminationGracePeriodSeconds: 60
+
+# Extra environment variables for the HelixDB container.
+extraEnv: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 10
+  failureThreshold: 6
+
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  failureThreshold: 3
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# The root filesystem is read-only: /tmp is an emptyDir and the disk cache is the PVC.
+# Set readOnlyRootFilesystem to false only if HelixDB is found writing elsewhere.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+service:
+  type: ClusterIP
+  port: 8080
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

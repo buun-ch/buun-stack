@@ -56,6 +56,7 @@ A remotely accessible Kubernetes home lab with OIDC authentication. Build a mode
 - **[ClickHouse](https://clickhouse.com/)**: High-performance columnar analytics database
 - **[Qdrant](https://qdrant.tech/)**: Vector database for AI/ML applications
 - **[FalkorDB](https://www.falkordb.com/)**: Graph database with vector similarity search for knowledge graphs
+- **[HelixDB](https://helix-db.com/)**: Graph, vector, and full-text database backed by S3 object storage
 - **[Memgraph](https://memgraph.com/)**: In-memory graph database for real-time streaming and analytics
 - **[Meilisearch](https://www.meilisearch.com/)**: Lightning-fast, typo-tolerant search engine
 - **[Redis Operator](https://github.com/OT-CONTAINER-KIT/redis-operator)**: Kubernetes operator for Redis standalone, cluster, and replication
@@ -303,6 +304,16 @@ High-performance graph database with vector capabilities:
 - **Redis Compatible**: Uses Redis protocol for easy integration
 
 [📖 See FalkorDB Documentation](./falkordb/README.md)
+
+### HelixDB
+
+Graph, vector, and full-text database that stores its data in object storage:
+
+- **Combined Search**: Graph traversal, vector search, and full-text search in one database
+- **Object Storage Backed**: Data lives in RustFS or MinIO, with a local disk cache
+- **In-Cluster Only**: No built-in authentication, so a NetworkPolicy limits which namespaces can connect
+
+[📖 See HelixDB Documentation](./helixdb/README.md)
 
 ### Memgraph
 

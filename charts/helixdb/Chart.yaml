@@ -1,0 +1,6 @@
+apiVersion: v2
+name: helixdb
+description: HelixDB graph-vector database (S3-backed, single writer)
+type: application
+version: 0.1.0
+appVersion: "v0.0.22"

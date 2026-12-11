@@ -1,0 +1,238 @@
+set fallback := true
+
+export HELIXDB_NAMESPACE := env("HELIXDB_NAMESPACE", "helixdb")
+
+# Object storage backend for the database: rustfs | minio
+export HELIXDB_S3_BACKEND := env("HELIXDB_S3_BACKEND", "rustfs")
+export HELIXDB_BUCKET := env("HELIXDB_BUCKET", "helixdb")
+export HELIXDB_S3_USER := env("HELIXDB_S3_USER", "helixdb")
+export HELIXDB_CACHE_SIZE := env("HELIXDB_CACHE_SIZE", "20Gi")
+
+# Disk cache budget in bytes (15Gi); keep it below HELIXDB_CACHE_SIZE
+export HELIXDB_CACHE_BYTES := env("HELIXDB_CACHE_BYTES", "16106127360")
+export RUSTFS_NAMESPACE := env("RUSTFS_NAMESPACE", "rustfs")
+export MINIO_NAMESPACE := env("MINIO_NAMESPACE", "minio")
+export EXTERNAL_SECRETS_NAMESPACE := env("EXTERNAL_SECRETS_NAMESPACE", "external-secrets")
+export K8S_VAULT_NAMESPACE := env("K8S_VAULT_NAMESPACE", "vault")
+
+[private]
+default:
+    @just --list --unsorted --list-submodules
+
+# Resolve the S3 endpoint and the Vault path of the HelixDB user for the selected backend.
+# Sets S3_ENDPOINT and S3_VAULT_PATH.
+[private]
+_resolve_s3_backend := '''
+    case "${HELIXDB_S3_BACKEND}" in
+        rustfs)
+            S3_ENDPOINT="http://rustfs.${RUSTFS_NAMESPACE}:9000"
+            S3_VAULT_PATH="rustfs/users/${HELIXDB_S3_USER}"
+            ;;
+        minio)
+            S3_ENDPOINT="http://minio.${MINIO_NAMESPACE}:9000"
+            S3_VAULT_PATH="${HELIXDB_S3_USER}/minio"
+            ;;
+        *)
+            echo "Error: unknown HELIXDB_S3_BACKEND '${HELIXDB_S3_BACKEND}' (expected: rustfs | minio)" >&2
+            exit 1
+            ;;
+    esac
+    export S3_ENDPOINT S3_VAULT_PATH
+'''
+
+# Create HelixDB namespace
+create-namespace:
+    @kubectl get namespace ${HELIXDB_NAMESPACE} &>/dev/null || \
+        kubectl create namespace ${HELIXDB_NAMESPACE}
+    @kubectl label namespace ${HELIXDB_NAMESPACE} \
+        pod-security.kubernetes.io/enforce=restricted \
+        pod-security.kubernetes.io/warn=restricted \
+        --overwrite
+
+# Delete HelixDB namespace (including the cache PVC and the S3 credentials Secret)
+delete-namespace:
+    @kubectl delete namespace ${HELIXDB_NAMESPACE} --ignore-not-found
+
+# Create the S3 user, bucket and credentials Secret
+setup-storage:
+    #!/bin/bash
+    set -euo pipefail
+    {{ _resolve_s3_backend }}
+
+    if helm status external-secrets -n ${EXTERNAL_SECRETS_NAMESPACE} &>/dev/null; then
+        if just vault::get "${S3_VAULT_PATH}" access_key >/dev/null; then
+            echo "S3 user already exists (Vault path: ${S3_VAULT_PATH}). Skipping user creation."
+        else
+            # minio::create-user resets the secret key of an existing user (rustfs::create-user refuses it)
+            if [ "${HELIXDB_S3_BACKEND}" = "minio" ]; then
+                ROOT_USER=$(just minio::root-username)
+                ROOT_PASSWORD=$(just minio::root-password)
+                USER_STATE=$(kubectl -n ${MINIO_NAMESPACE} exec deploy/minio -- sh -c \
+                    "mc alias set local http://localhost:9000 '${ROOT_USER}' '${ROOT_PASSWORD}' >/dev/null && \
+                    if mc admin user info local '${HELIXDB_S3_USER}' >/dev/null 2>&1; then echo exists; else echo missing; fi")
+                if [ "${USER_STATE}" = "exists" ]; then
+                    echo "Error: MinIO user '${HELIXDB_S3_USER}' exists, but its credentials could not be read from Vault (path: ${S3_VAULT_PATH})." >&2
+                    echo "If Vault is unreachable, fix it and rerun." >&2
+                    echo "If the credentials are lost, remove the user and rerun (see helixdb/README.md)." >&2
+                    exit 1
+                fi
+            fi
+            just ${HELIXDB_S3_BACKEND}::create-user "${HELIXDB_S3_USER}" "${HELIXDB_BUCKET}"
+        fi
+        # A re-applied ExternalSecret stays Ready until its next sync, so recreate it when the Vault path changes
+        CURRENT_VAULT_PATH=$(kubectl get externalsecret helixdb-s3 -n ${HELIXDB_NAMESPACE} \
+            --ignore-not-found -o jsonpath='{.spec.data[0].remoteRef.key}')
+        if [ -n "${CURRENT_VAULT_PATH}" ] && [ "${CURRENT_VAULT_PATH}" != "${S3_VAULT_PATH}" ]; then
+            kubectl delete externalsecret helixdb-s3 -n ${HELIXDB_NAMESPACE}
+        fi
+        gomplate -f helixdb-s3-external-secret.gomplate.yaml | kubectl apply -f -
+        echo "Waiting for the S3 credentials Secret to be ready..."
+        kubectl wait --for=condition=Ready externalsecret/helixdb-s3 \
+            -n ${HELIXDB_NAMESPACE} --timeout=60s
+    elif kubectl get secret helixdb-s3 -n ${HELIXDB_NAMESPACE} &>/dev/null; then
+        echo "Secret helixdb-s3 already exists. Skipping user creation."
+    else
+        just ${HELIXDB_S3_BACKEND}::create-user "${HELIXDB_S3_USER}" "${HELIXDB_BUCKET}"
+        SECRET_KEY=""
+        while [ -z "${SECRET_KEY}" ]; do
+            SECRET_KEY=$(gum input --password --prompt="Secret key printed above: " --width=100)
+        done
+        kubectl create secret generic helixdb-s3 -n ${HELIXDB_NAMESPACE} \
+            --from-literal=AWS_ACCESS_KEY_ID="${HELIXDB_S3_USER}" \
+            --from-literal=AWS_SECRET_ACCESS_KEY="${SECRET_KEY}"
+    fi
+    echo "HelixDB storage setup completed"
+
+# Install HelixDB
+install:
+    #!/bin/bash
+    set -euo pipefail
+    just create-namespace
+    just setup-storage
+    {{ _resolve_s3_backend }}
+
+    gomplate -f helixdb-values.gomplate.yaml -o helixdb-values.yaml
+    helm upgrade --install helixdb ../charts/helixdb \
+        -n ${HELIXDB_NAMESPACE} --wait=legacy \
+        -f helixdb-values.yaml
+
+    echo ""
+    echo "HelixDB installed successfully!"
+    echo "URL: http://helixdb.${HELIXDB_NAMESPACE}.svc.cluster.local:8080"
+    echo ""
+    echo "To let pods in another namespace connect:"
+    echo "  just helixdb::allow-namespace <namespace>"
+
+# Upgrade HelixDB
+upgrade:
+    #!/bin/bash
+    set -euo pipefail
+    {{ _resolve_s3_backend }}
+
+    gomplate -f helixdb-values.gomplate.yaml -o helixdb-values.yaml
+    helm upgrade helixdb ../charts/helixdb \
+        -n ${HELIXDB_NAMESPACE} --wait=legacy \
+        -f helixdb-values.yaml
+
+# Uninstall HelixDB (keeps the data and credentials)
+uninstall:
+    #!/bin/bash
+    set -euo pipefail
+    if gum confirm "Are you sure you want to uninstall HelixDB?"; then
+        helm uninstall helixdb -n ${HELIXDB_NAMESPACE} --wait --ignore-not-found
+        echo "HelixDB uninstalled"
+        echo ""
+        echo "Kept: PVC cache-helixdb-0, Secret helixdb-s3, S3 user '${HELIXDB_S3_USER}' and bucket '${HELIXDB_BUCKET}'."
+        echo "To remove the PVC and the Secret, run: just helixdb::delete-namespace"
+    else
+        echo "Uninstall cancelled"
+    fi
+
+# Allow pods in a namespace to connect to HelixDB
+allow-namespace ns='':
+    #!/bin/bash
+    set -euo pipefail
+    NS="{{ ns }}"
+    while [ -z "${NS}" ]; do
+        NS=$(gum input --prompt="Namespace: " --placeholder="e.g., jupyter")
+    done
+    kubectl label namespace "${NS}" buun.channel/helixdb-access=true --overwrite
+
+# Revoke a namespace's access to HelixDB
+deny-namespace ns='':
+    #!/bin/bash
+    set -euo pipefail
+    NS="{{ ns }}"
+    while [ -z "${NS}" ]; do
+        NS=$(gum input --prompt="Namespace: " --placeholder="e.g., jupyter")
+    done
+    kubectl label namespace "${NS}" buun.channel/helixdb-access-
+
+# List namespaces allowed to connect to HelixDB
+list-allowed-namespaces:
+    @kubectl get namespace -l buun.channel/helixdb-access=true
+
+# Write a node and read it back from a temporary pod in the cluster
+test:
+    #!/bin/bash
+    set -euo pipefail
+    TIMESTAMP=$(date +%s)
+    POD="helixdb-test-${TIMESTAMP}"
+    MARKER="helixdb-smoke-${TIMESTAMP}"
+
+    SCRIPT=$(cat <<'SCRIPT_EOF'
+    set -eu
+
+    echo "1. Checking readiness..."
+    curl -fsS --retry 10 --retry-delay 2 --retry-all-errors "${HELIXDB_URL}/readyz"
+    echo
+
+    echo "2. Writing a node..."
+    BODY=$(printf '{"query":"CREATE (n:HelixdbSmokeTest {marker: $marker}) RETURN n.marker AS marker","parameters":{"marker":"%s"}}' "${MARKER}")
+    curl --fail-with-body -sS "${HELIXDB_URL}/v2/cypher" -H 'Content-Type: application/json' --data "${BODY}"
+    echo
+
+    echo "3. Reading it back..."
+    BODY=$(printf '{"query":"MATCH (n:HelixdbSmokeTest {marker: $marker}) RETURN n.marker AS marker","parameters":{"marker":"%s"}}' "${MARKER}")
+    RESPONSE=$(curl --fail-with-body -sS "${HELIXDB_URL}/v2/cypher" -H 'Content-Type: application/json' --data "${BODY}") || {
+        echo "${RESPONSE}"
+        exit 1
+    }
+    echo "${RESPONSE}"
+    if ! echo "${RESPONSE}" | grep -qF "\"${MARKER}\""; then
+        echo "Error: node '${MARKER}' was not found in the response" >&2
+        exit 1
+    fi
+    SCRIPT_EOF
+    )
+
+    OVERRIDES='{
+      "spec": {
+        "securityContext": {
+          "runAsNonRoot": true,
+          "runAsUser": 65532,
+          "runAsGroup": 65532,
+          "seccompProfile": { "type": "RuntimeDefault" }
+        },
+        "containers": [
+          {
+            "name": "'"${POD}"'",
+            "securityContext": {
+              "allowPrivilegeEscalation": false,
+              "capabilities": { "drop": ["ALL"] }
+            }
+          }
+        ]
+      }
+    }'
+
+    kubectl run "${POD}" -n ${HELIXDB_NAMESPACE} --rm -i --restart=Never \
+        --image=curlimages/curl:8.11.1 \
+        --override-type=strategic --overrides="${OVERRIDES}" \
+        --env="HELIXDB_URL=http://helixdb.${HELIXDB_NAMESPACE}.svc.cluster.local:8080" \
+        --env="MARKER=${MARKER}" \
+        --command -- sh -c "${SCRIPT}"
+
+    echo ""
+    echo "Test completed successfully!"
+    echo "The node is kept. Label: HelixdbSmokeTest, marker: ${MARKER}"
