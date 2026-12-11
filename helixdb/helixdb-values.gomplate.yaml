@@ -1,0 +1,12 @@
+storage:
+  s3:
+    bucket: {{ .Env.HELIXDB_BUCKET }}
+    endpoint: {{ .Env.S3_ENDPOINT }}
+    allowHttp: true
+    existingSecret: helixdb-s3
+
+cache:
+  sizeBytes: "{{ .Env.HELIXDB_CACHE_BYTES }}"
+
+persistence:
+  size: {{ .Env.HELIXDB_CACHE_SIZE }}
