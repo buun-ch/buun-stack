@@ -1,0 +1,23 @@
+# Design Decisions
+
+Only what the code, its comments, and the module READMEs do not tell you: why a choice was made and what was rejected.
+
+## Helm
+
+### Force conflicts when a recipe changes a Helm-owned field before upgrading
+
+Helm 4 applies releases server-side. If a recipe changes a field Helm owns before `helm upgrade` (for example, `kubectl scale` takes over `.spec.replicas`), the upgrade fails with a field-manager conflict. Run that upgrade with `--server-side=true --force-conflicts`. Pin `true` instead of `auto`: Helm rejects `--force-conflicts` without server-side apply, and `auto` follows whatever method the previous release used.
+
+## RustFS
+
+### Why `install` patches the strategy back to Recreate itself
+
+Two alternatives were rejected. A helm `--post-renderer` is heavier than anything else in the module, and a StatefulSet renames the PVC and forces a data migration.
+
+### `create-user` does not use the chart's `setup.users`
+
+Passwords would sit in Helm values and the release, and every new user would need a `helm upgrade`.
+
+### The 1Gi memory limit is provisional
+
+512Mi was OOM-killed while `mc mirror` read several large objects in parallel. 1Gi was picked without a Goldilocks recommendation, because the namespace was not labeled for Goldilocks. Revisit it once a recommendation exists.

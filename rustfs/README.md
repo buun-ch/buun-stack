@@ -1,17 +1,13 @@
 # RustFS
 
-S3-compatible object storage written in Rust, deployed as an **evaluation**
-alternative to MinIO:
+S3-compatible object storage written in Rust, deployed as an alternative to MinIO:
 
 - **RustFS**: Apache-2.0, S3-compatible object storage server
 - **Standalone mode**: single pod with one data PVC (`local-path`, RWO)
 - **Root-credentials auth**: access key / secret key (no OIDC in this setup)
 - **Web Console**: built-in browser UI for object/bucket management
 
-> **Status: beta.** RustFS has not reached 1.0.0 GA yet (the maintainers target
-> ~2026-07). This module exists to evaluate RustFS alongside MinIO; it is **not**
-> recommended for production-critical workloads (e.g. the Lakekeeper/Iceberg
-> backend) until RustFS is stable.
+> **Status:** RustFS is generally available (1.0.x). This module runs it in single-node standalone mode, so there is one pod, one data volume, and no redundancy.
 
 ## Prerequisites
 
@@ -43,24 +39,39 @@ The stack uses the community
 (`oci://registry-1.docker.io/cloudpirates/rustfs`), which wraps the upstream
 [RustFS](https://github.com/rustfs/rustfs) server image.
 
+### Upgrades and the Recreate patch
+
+To upgrade, run `just rustfs::install` again.
+
+Every `install` generates a new root secret key, so afterwards you must update anything that uses the root credentials, such as a Lakekeeper warehouse created with them; users made by `create-user` keep their own keys and are not affected.
+
+> **Upgrading from a beta release is one-way.** Run `just rustfs::backup` before the first `just rustfs::install` on 1.0.x. You cannot roll back to a beta release, and upstream's upgrade CI only tests upgrades from rc.5, 1.0.1, and 1.0.4, so upgrading from `1.0.0-beta.8` to `1.0.7` is untested upstream. No manual migration step is needed.
+
+Chart versions 0.12 and later no longer set `strategy: Recreate` on the Deployment. With the default rolling update, the old and new pods would open the same RWO data volume at once. To prevent that, `install` does the following:
+
+- Scales an existing `rustfs` Deployment to 0 and waits for its pod to be deleted
+- Runs `helm upgrade --install` with server-side apply and `--force-conflicts`, so Helm takes `.spec.replicas` back from the scale-down step
+- Patches the Deployment strategy back to `Recreate`
+
+Expect a short downtime every time you run `install`. Running `helm upgrade` by hand skips these steps.
+
 ## Container Images
 
-| Image  | Repository      | Default tag      |
-|--------|-----------------|------------------|
-| Server | `rustfs/rustfs` | `1.0.0-beta.8`   |
+| Image  | Repository      | Default tag |
+|--------|-----------------|-------------|
+| Server | `rustfs/rustfs` | `1.0.7`     |
 
 Pin a different tag with environment variables in `.env.local`:
 
 ```bash
-RUSTFS_IMAGE_TAG       # default: 1.0.0-beta.8
-RUSTFS_CHART_VERSION   # default: 0.9.1
+RUSTFS_IMAGE_TAG       # default: 1.0.7
+RUSTFS_CHART_VERSION   # default: 0.12.3
 RUSTFS_STORAGE_SIZE    # default: 50Gi
 ```
 
 ## Authentication
 
-This module deploys RustFS with **root access-key / secret-key** auth only.
-Applications connect with static S3 credentials (the standard usage pattern).
+This module deploys RustFS with static **access-key / secret-key** auth, without OIDC. Applications connect with static S3 credentials (the standard usage pattern). Give each service its own user (see [Service Users](#service-users)) and keep the root credentials for administration.
 
 RustFS itself supports OIDC/STS (`AssumeRoleWithWebIdentity`, mapping JWT claims
 to policy names), but the Helm chart does not expose it. OIDC is only needed for:
@@ -80,6 +91,65 @@ Use **Key login** (not STS login):
 - Secret Key: output of `just rustfs::root-secret-key`
 
 STS login requires OIDC, which is not configured in this setup.
+
+## Service Users
+
+Create a user that can only access one bucket:
+
+```bash
+# Bucket name defaults to the user name
+just rustfs::create-user my-service
+
+# Or name the bucket explicitly
+just rustfs::create-user my-service my-bucket
+```
+
+The bucket name must be 3 to 63 characters of lowercase letters, digits, `.`, and `-`, starting and ending with a letter or digit. If the user name doesn't qualify (for example, it contains `_`), pass a bucket name as the second argument.
+
+### Requirements
+
+- The RustFS CLI `rc`: install it with `brew install rustfs-cli`, or download a binary from the [releases page](https://github.com/rustfs/cli/releases)
+- `RUSTFS_HOST` set in `.env.local`. The recipe connects to `https://${RUSTFS_HOST}`.
+
+The recipe reads the root keys from the `rustfs` Secret and stores them only in a temporary `rc` config directory (`RC_CONFIG_DIR`) that is deleted on exit. It never writes to your own `rc` config.
+
+### What gets created
+
+- The bucket (an existing bucket is reused)
+- A policy named `<user>-rw` that allows all S3 actions (`s3:*`) on that bucket only
+- A user whose access key is the user name, with a random secret key and the policy attached
+
+On RustFS 1.0.7, such a user can read and write its own bucket, while listing or writing another bucket is denied (`AccessDenied`).
+
+### Where the credentials go
+
+If External Secrets Operator is installed, the credentials are stored in Vault at `rustfs/users/<user>`:
+
+| Key          | Value                                                           |
+|--------------|-----------------------------------------------------------------|
+| `access_key` | The user name                                                   |
+| `secret_key` | The generated secret key                                        |
+| `bucket`     | The bucket name                                                 |
+| `endpoint`   | In-cluster S3 endpoint, `http://rustfs.<RUSTFS_NAMESPACE>:9000` |
+
+Otherwise the recipe prints them to the terminal and does not store them anywhere, so save them right away.
+
+### Re-issuing credentials
+
+Running `create-user` for an existing user exits with an error and changes nothing, so a service's secret key is never replaced by accident. To issue new credentials, remove the user and its policy, then create the user again:
+
+```bash
+export RC_CONFIG_DIR=$(mktemp -d)
+rc alias set rustfs-admin https://your-rustfs-host \
+    "$(just rustfs::root-access-key)" \
+    "$(just rustfs::root-secret-key)"
+rc admin user rm rustfs-admin my-service
+rc admin policy rm rustfs-admin my-service-rw
+rm -rf "${RC_CONFIG_DIR}"
+unset RC_CONFIG_DIR
+
+just rustfs::create-user my-service
+```
 
 ## Pod Security Standards
 
@@ -102,6 +172,9 @@ use the chart `setup` feature; buckets are created via the recipes below instead
 just rustfs::root-access-key
 just rustfs::root-secret-key
 
+# Service user limited to one bucket
+just rustfs::create-user my-service
+
 # Buckets (S3 API via a local mc against a port-forward)
 just rustfs::create-bucket my-bucket
 just rustfs::list-buckets
@@ -116,11 +189,11 @@ just rustfs::backup
 just rustfs::restore
 ```
 
+`backup` and `restore` copy one object at a time (`RUSTFS_MIRROR_WORKERS`, default `1`). Parallel reads of large objects can push the RustFS pod past its memory limit and get it OOM-killed, which `mc` reports as `unexpected EOF`. Raise the value only if the pod has memory to spare.
+
 ## MinIO Client (mc) Setup
 
-RustFS is S3-compatible, so the MinIO Client (`mc`) works for standard S3
-operations (bucket policies included). Only the MinIO-specific `mc admin ...`
-commands are unsupported — see [Notes](#notes).
+RustFS is S3-compatible, so the MinIO Client (`mc`) works for standard S3 operations (bucket policies included). To manage users and policies, use `create-user` or `rc admin` instead of `mc admin` (see [Notes](#notes)).
 
 ### Install mc
 
@@ -137,8 +210,7 @@ chmod +x $HOME/bin/mc
 
 #### For Regular Users (Recommended)
 
-Do not use the root credentials for day-to-day work. Create a dedicated access
-key through the RustFS Web Console instead:
+Do not use the root credentials for day-to-day work. For services, the preferred way is `just rustfs::create-user`, which creates a user limited to one bucket (see [Service Users](#service-users)). For personal use, you can create an access key in the RustFS Web Console:
 
 1. **Login to RustFS Console**: Navigate to `https://your-rustfs-console-host/`
 2. **Authenticate with Key login**: use `rustfsadmin` and the output of
@@ -308,17 +380,12 @@ mc share upload myrustfs/mybucket/uploads/ --expire=1h
 
 ## Notes
 
-- **`mc` works for standard S3 operations** (mb / ls / cp / mirror / rm), which is
-  what the recipes above use. **`mc admin ...` does NOT work** — those are
-  MinIO-specific admin APIs; manage users/policies via the Web Console instead.
-- **TLS / `config.tlsPath`**: the backend runs plain HTTP and TLS is terminated at
-  the traefik ingress, so `config.tlsPath` is set to `""`. RustFS (>= beta.8)
-  fatally exits at startup if `RUSTFS_TLS_PATH` is non-empty but no server
-  certificates are present (`TLS ... but no server certificates were found`), so do
-  not point it at an (empty) directory.
+- **`mc` works for standard S3 operations** (mb / ls / cp / mirror / rm), which is what the bucket, public access, and backup recipes use. For users and policies, don't use `mc admin` (it targets MinIO's admin API). Use [`just rustfs::create-user`](#service-users) or `rc admin ...`.
+- **TLS / `config.tlsPath`**: the backend runs plain HTTP and TLS is terminated at the traefik ingress, so `config.tlsPath` is set to `""`. RustFS exits at startup if `RUSTFS_TLS_PATH` is non-empty but no server certificates are present (`TLS ... but no server certificates were found`), so do not point it at an (empty) directory.
 - First-boot logs show benign warnings while RustFS formats the empty data volume
   (`unformatted disk`, `config not found, start to init`, `/logs` permission →
   stdout fallback). These are expected and not errors.
+- **Design decisions**: rejected alternatives to the Recreate patch and to the chart's `setup.users`, and why the memory limit is provisional, are recorded in [docs/design-decisions.md](../docs/design-decisions.md).
 
 ## Uninstall
 
