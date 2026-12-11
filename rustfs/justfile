@@ -1,11 +1,11 @@
 set fallback := true
 
 export RUSTFS_NAMESPACE := env("RUSTFS_NAMESPACE", "rustfs")
-# CloudPirates RustFS chart (OCI). RustFS itself is still beta (1.0.0 GA ~ 2026-07);
-# this module is intended for staging / evaluation alongside MinIO.
+# CloudPirates RustFS chart (OCI). The chart (>= 0.12) dropped `strategy: Recreate`;
+# `install` restores it by patching the Deployment after upgrade.
 export RUSTFS_CHART := env("RUSTFS_CHART", "oci://registry-1.docker.io/cloudpirates/rustfs")
-export RUSTFS_CHART_VERSION := env("RUSTFS_CHART_VERSION", "0.9.1")
-export RUSTFS_IMAGE_TAG := env("RUSTFS_IMAGE_TAG", "1.0.0-beta.8")
+export RUSTFS_CHART_VERSION := env("RUSTFS_CHART_VERSION", "0.12.3")
+export RUSTFS_IMAGE_TAG := env("RUSTFS_IMAGE_TAG", "1.0.7")
 export RUSTFS_STORAGE_SIZE := env("RUSTFS_STORAGE_SIZE", "50Gi")
 export RUSTFS_HOST := env("RUSTFS_HOST", "")
 export RUSTFS_CONSOLE_HOST := env("RUSTFS_CONSOLE_HOST", "")
@@ -83,9 +83,21 @@ install:
     just create-root-credentials
 
     gomplate -f rustfs-values.gomplate.yaml -o rustfs-values.yaml
+
+    # Two pods must never open the same RWO data directory, and chart >= 0.12 has no Recreate.
+    if kubectl get deployment rustfs -n ${RUSTFS_NAMESPACE} &>/dev/null; then
+        echo "Stopping existing RustFS pod before upgrade (RWO data volume)..."
+        kubectl scale deployment rustfs -n ${RUSTFS_NAMESPACE} --replicas=0
+        kubectl wait --for=delete pod -n ${RUSTFS_NAMESPACE} \
+            -l app.kubernetes.io/name=rustfs,app.kubernetes.io/instance=rustfs --timeout=180s
+    fi
+
     helm upgrade --install rustfs ${RUSTFS_CHART} \
         --version ${RUSTFS_CHART_VERSION} -n ${RUSTFS_NAMESPACE} --create-namespace --wait=legacy \
         -f rustfs-values.yaml
+
+    kubectl patch deployment rustfs -n ${RUSTFS_NAMESPACE} --type merge \
+        -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
 
 # Uninstall RustFS
 uninstall:
