@@ -8,6 +8,12 @@ Decision: `just rustfs::install` scales the `rustfs` Deployment to 0 and waits f
 Reason: CloudPirates RustFS chart 0.12.x removed `strategy: Recreate` from the Deployment and has no value to set it. With RollingUpdate, the old and new pods would open the same RWO local-path PVC (the same data directory) at once. The next helm run may reset the strategy, but `install` always runs scale-to-0 → helm → patch, so that does not matter. The cost is a short downtime on every `install`.
 Rejected: a helm `--post-renderer` that injects the strategy, which is a heavier mechanism than anything else in the module; switching to a StatefulSet, which renames the PVC and needs a data migration.
 
+## RustFS: run the install-time helm upgrade with `--server-side=true --force-conflicts`
+
+Decision: `just rustfs::install` runs `helm upgrade --install rustfs` with `--server-side=true --force-conflicts`.
+Reason: the release is managed with Helm 4 server-side apply, and the scale-to-0 step makes `kubectl` the owner of `.spec.replicas`. Without `--force-conflicts`, helm's apply of `replicas: 1` fails with a field-manager conflict, and the recipe stops with RustFS at 0 replicas before the Recreate patch. Helm rejects `--force-conflicts` unless server-side apply is on, so the recipe pins `--server-side=true` instead of relying on `auto`.
+Rejected: leaving `--server-side` at `auto`, which depends on how the previous release was installed and makes `--force-conflicts` fail on a client-side release.
+
 ## RustFS: create service users with `rc` over the public S3 endpoint
 
 Decision: `just rustfs::create-user` drives the RustFS CLI `rc` against `https://${RUSTFS_HOST}` with the root keys, creating a bucket, a `<user>-rw` policy limited to that bucket, and the user.
