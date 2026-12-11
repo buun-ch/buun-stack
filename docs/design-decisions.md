@@ -35,3 +35,11 @@ HelixDB fences a second writer through SlateDB's S3 conditional writes (`If-None
 ### Access is limited by NetworkPolicy, not by an auth proxy
 
 HelixDB OSS has no authentication or TLS. A sidecar proxy that checks bearer tokens was rejected: it needs token issuing, Vault storage, and distribution to clients, which is too much for an in-cluster-only service. The cost is that any pod in an allowed namespace, and any pod in the `helixdb` namespace, can read and write.
+
+### `setup-storage` checks for an existing MinIO user itself
+
+`minio::create-user` regenerates the password of an existing user, so a failed Vault read must not fall through to it while HelixDB is running. Making `minio::create-user` refuse existing users was left out of this change because other modules call it. RustFS needs no check: its `create-user` already refuses an existing user.
+
+### The ExternalSecret is recreated when the Vault path changes
+
+After a backend switch, the re-applied ExternalSecret keeps the `Ready` condition from its previous sync, so `kubectl wait` returns before the Secret holds the new credentials. Deleting it first makes the wait cover the new sync.
