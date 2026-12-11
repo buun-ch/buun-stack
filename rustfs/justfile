@@ -114,6 +114,101 @@ root-secret-key:
     @kubectl -n ${RUSTFS_NAMESPACE} get secret rustfs -o jsonpath='{.data.secret-key}' | base64 -d
     @echo
 
+# Create a RustFS user limited to one bucket (default bucket name: <user>)
+create-user user='' bucket='':
+    #!/bin/bash
+    set -euo pipefail
+    if ! command -v rc &>/dev/null; then
+        echo "rc (RustFS CLI) not found." >&2
+        echo "Install it with: brew install rustfs-cli" >&2
+        echo "Or download a binary from: https://github.com/rustfs/cli/releases" >&2
+        exit 1
+    fi
+    if [ -z "${RUSTFS_HOST}" ]; then
+        echo "RUSTFS_HOST is not set (e.g., rustfs.example.com in .env.local)" >&2
+        exit 1
+    fi
+
+    USER="{{ user }}"
+    BUCKET="{{ bucket }}"
+    while [ -z "${USER}" ]; do
+        USER=$(gum input --prompt="Username: " --width=100 --placeholder="e.g., airbyte")
+    done
+    if [ -z "${BUCKET}" ]; then
+        BUCKET="${USER}"
+    fi
+    if [[ ! "${BUCKET}" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+        echo "Invalid bucket name: ${BUCKET} (use lowercase letters, digits, '.', '-'; or pass a bucket argument)" >&2
+        exit 1
+    fi
+
+    # The admin alias lives only in this temp config dir, so the user's own rc config is never written.
+    RC_CONFIG_DIR=$(mktemp -d)
+    export RC_CONFIG_DIR
+    POLICY_FILE="${RC_CONFIG_DIR}/policy.json"
+    trap 'rm -rf "${RC_CONFIG_DIR}"' EXIT
+
+    ACCESS_KEY=$(just root-access-key)
+    SECRET_KEY=$(just root-secret-key)
+    if [ -z "${ACCESS_KEY}" ] || [ -z "${SECRET_KEY}" ]; then
+        echo "Could not read RustFS root credentials from secret ${RUSTFS_NAMESPACE}/rustfs" >&2
+        exit 1
+    fi
+    rc alias set rustfs-admin "https://${RUSTFS_HOST}" "${ACCESS_KEY}" "${SECRET_KEY}" >/dev/null
+
+    rc_status=0
+    rc admin user info rustfs-admin "${USER}" &>/dev/null || rc_status=$?
+    case "${rc_status}" in
+        0)
+            echo "User ${USER} already exists; nothing changed. To re-issue, remove it first with: rc admin user rm <alias> ${USER}" >&2
+            exit 1
+            ;;
+        5) ;;
+        *)
+            echo "Failed to query user ${USER} (rc exit ${rc_status})" >&2
+            exit 1
+            ;;
+    esac
+
+    rc bucket create -p "rustfs-admin/${BUCKET}"
+
+    cat >"${POLICY_FILE}" <<EOF
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": ["s3:*"],
+          "Resource": ["arn:aws:s3:::${BUCKET}", "arn:aws:s3:::${BUCKET}/*"]
+        }
+      ]
+    }
+    EOF
+    rc admin policy create rustfs-admin "${USER}-rw" "${POLICY_FILE}"
+
+    SECRET=$(just utils::random-password)
+    rc admin user add rustfs-admin "${USER}" "${SECRET}"
+    rc admin policy attach rustfs-admin "${USER}-rw" --user "${USER}"
+
+    ENDPOINT="http://rustfs.${RUSTFS_NAMESPACE}:9000"
+    if helm status external-secrets -n ${EXTERNAL_SECRETS_NAMESPACE} &>/dev/null; then
+        echo "Storing credentials in Vault..."
+        just vault::put rustfs/users/${USER} \
+            access_key="${USER}" \
+            secret_key="${SECRET}" \
+            bucket="${BUCKET}" \
+            endpoint="${ENDPOINT}"
+        echo "Credentials stored in Vault at: rustfs/users/${USER}"
+    else
+        echo "RustFS credentials for ${USER}:"
+        echo "  Access Key: ${USER}"
+        echo "  Secret Key: ${SECRET}"
+        echo "  Bucket: ${BUCKET}"
+        echo "  Endpoint: ${ENDPOINT}"
+    fi
+
+    echo "✅ RustFS user created: ${USER} (bucket: ${BUCKET})"
+
 # Start a kubectl port-forward to the RustFS service and wait until it is ready.
 # Sets ENDPOINT and PF_PID; the caller must kill PF_PID on exit.
 [private]
