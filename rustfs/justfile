@@ -13,6 +13,7 @@ export K8S_VAULT_NAMESPACE := env("K8S_VAULT_NAMESPACE", "vault")
 export EXTERNAL_SECRETS_NAMESPACE := env("EXTERNAL_SECRETS_NAMESPACE", "external-secrets")
 export RUSTFS_BACKUP_DIR := env("RUSTFS_BACKUP_DIR", "./rustfs-backup")
 export RUSTFS_LOCAL_PORT := env("RUSTFS_LOCAL_PORT", "19100")
+export RUSTFS_MIRROR_WORKERS := env("RUSTFS_MIRROR_WORKERS", "1")
 
 [private]
 default:
@@ -357,7 +358,7 @@ backup dir='':
 
     mc alias set rustfs-backup "${ENDPOINT}" "${ACCESS_KEY}" "${SECRET_KEY}" >/dev/null
     echo "Mirroring all buckets to ${DEST} ..."
-    mc mirror --preserve --overwrite "rustfs-backup/" "${DEST}/"
+    mc mirror --preserve --overwrite --max-workers "${RUSTFS_MIRROR_WORKERS}" "rustfs-backup/" "${DEST}/"
     echo "✅ Backup completed: ${DEST}"
 
 # Restore all buckets from a local directory
@@ -384,5 +385,5 @@ restore dir='':
 
     mc alias set rustfs-backup "${ENDPOINT}" "${ACCESS_KEY}" "${SECRET_KEY}" >/dev/null
     echo "Mirroring ${SRC} back to RustFS ..."
-    mc mirror --preserve --overwrite "${SRC}/" "rustfs-backup/"
+    mc mirror --preserve --overwrite --max-workers "${RUSTFS_MIRROR_WORKERS}" "${SRC}/" "rustfs-backup/"
     echo "✅ Restore completed from: ${SRC}"

@@ -189,6 +189,8 @@ just rustfs::backup
 just rustfs::restore
 ```
 
+`backup` and `restore` copy one object at a time (`RUSTFS_MIRROR_WORKERS`, default `1`). Parallel reads of large objects can push the RustFS pod past its memory limit and get it OOM-killed, which `mc` reports as `unexpected EOF`. Raise the value only if the pod has memory to spare.
+
 ## MinIO Client (mc) Setup
 
 RustFS is S3-compatible, so the MinIO Client (`mc`) works for standard S3 operations (bucket policies included). To manage users and policies, use `create-user` or `rc admin` instead of `mc admin` (see [Notes](#notes)).
