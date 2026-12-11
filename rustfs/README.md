@@ -385,7 +385,7 @@ mc share upload myrustfs/mybucket/uploads/ --expire=1h
 - First-boot logs show benign warnings while RustFS formats the empty data volume
   (`unformatted disk`, `config not found, start to init`, `/logs` permission →
   stdout fallback). These are expected and not errors.
-- **Design decisions**: the reasons behind the Recreate patch in `install`, the use of `rc` over the S3 ingress in `create-user`, the temporary rc config for root keys, and the refusal to re-run for an existing user, along with the alternatives that were rejected, are recorded in [docs/design-decisions.md](../docs/design-decisions.md).
+- **Design decisions**: rejected alternatives to the Recreate patch and to the chart's `setup.users`, and why the memory limit is provisional, are recorded in [docs/design-decisions.md](../docs/design-decisions.md).
 
 ## Uninstall
 
