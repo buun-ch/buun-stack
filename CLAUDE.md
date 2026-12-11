@@ -382,6 +382,10 @@ When adding new services:
 4. Create Keycloak client if authentication required
 5. Import module in main justfile
 
+### Design Decisions
+
+Record design decisions made during development in [docs/design-decisions.md](docs/design-decisions.md). Keep it minimal: leave out anything obvious, anything the code shows, and anything a code comment already explains.
+
 ### Helm Chart Installation Guidelines
 
 1. **Helm Values Modification**:
