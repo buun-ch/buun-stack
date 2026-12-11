@@ -1,3 +1,4 @@
+{{- $existingSecret := required "storage.s3.existingSecret is required" .Values.storage.s3.existingSecret -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -57,12 +58,12 @@ spec:
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "storage.s3.existingSecret is required" .Values.storage.s3.existingSecret }}
+                  name: {{ $existingSecret }}
                   key: {{ .Values.storage.s3.accessKeyIdKey }}
             - name: AWS_SECRET_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "storage.s3.existingSecret is required" .Values.storage.s3.existingSecret }}
+                  name: {{ $existingSecret }}
                   key: {{ .Values.storage.s3.secretAccessKeyKey }}
             - name: HELIX_DISK_CACHE_DIR
               value: /var/cache/helix

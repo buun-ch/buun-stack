@@ -63,7 +63,27 @@ setup-storage:
         if just vault::get "${S3_VAULT_PATH}" access_key >/dev/null; then
             echo "S3 user already exists (Vault path: ${S3_VAULT_PATH}). Skipping user creation."
         else
+            # minio::create-user resets the secret key of an existing user (rustfs::create-user refuses it)
+            if [ "${HELIXDB_S3_BACKEND}" = "minio" ]; then
+                ROOT_USER=$(just minio::root-username)
+                ROOT_PASSWORD=$(just minio::root-password)
+                USER_STATE=$(kubectl -n ${MINIO_NAMESPACE} exec deploy/minio -- sh -c \
+                    "mc alias set local http://localhost:9000 '${ROOT_USER}' '${ROOT_PASSWORD}' >/dev/null && \
+                    if mc admin user info local '${HELIXDB_S3_USER}' >/dev/null 2>&1; then echo exists; else echo missing; fi")
+                if [ "${USER_STATE}" = "exists" ]; then
+                    echo "Error: MinIO user '${HELIXDB_S3_USER}' exists, but its credentials could not be read from Vault (path: ${S3_VAULT_PATH})." >&2
+                    echo "If Vault is unreachable, fix it and rerun." >&2
+                    echo "If the credentials are lost, remove the user and rerun (see helixdb/README.md)." >&2
+                    exit 1
+                fi
+            fi
             just ${HELIXDB_S3_BACKEND}::create-user "${HELIXDB_S3_USER}" "${HELIXDB_BUCKET}"
+        fi
+        # A re-applied ExternalSecret stays Ready until its next sync, so recreate it when the Vault path changes
+        CURRENT_VAULT_PATH=$(kubectl get externalsecret helixdb-s3 -n ${HELIXDB_NAMESPACE} \
+            --ignore-not-found -o jsonpath='{.spec.data[0].remoteRef.key}')
+        if [ -n "${CURRENT_VAULT_PATH}" ] && [ "${CURRENT_VAULT_PATH}" != "${S3_VAULT_PATH}" ]; then
+            kubectl delete externalsecret helixdb-s3 -n ${HELIXDB_NAMESPACE}
         fi
         gomplate -f helixdb-s3-external-secret.gomplate.yaml | kubectl apply -f -
         echo "Waiting for the S3 credentials Secret to be ready..."

@@ -89,7 +89,17 @@ rc admin policy rm <alias> helixdb-rw
 just helixdb::setup-storage
 ```
 
-With External Secrets Operator and MinIO, a temporary Vault error makes `setup-storage` think the user does not exist. It then runs `minio::create-user` again, which resets the secret key. The ExternalSecret syncs the new key at its next refresh (every hour), but the running pod keeps the old one until you restart it:
+With External Secrets Operator, if `setup-storage` cannot read the credentials from Vault but the user already exists, it stops with an error and keeps the user's secret key. On MinIO, `setup-storage` checks for the user before it calls `minio::create-user`. On RustFS, `rustfs::create-user` refuses an existing user.
+
+If Vault is unreachable, fix that and run `just helixdb::setup-storage` again. If the credentials are no longer in Vault, remove the user first. For RustFS, use the `rc` commands above. For MinIO:
+
+```bash
+kubectl -n minio exec deploy/minio -- sh -c \
+    "mc alias set local http://localhost:9000 '$(just minio::root-username)' '$(just minio::root-password)' && mc admin user remove local helixdb"
+just helixdb::setup-storage
+```
+
+The new user gets a new secret key. If the pod is already running, restart it once the Secret has synced:
 
 ```bash
 kubectl rollout restart statefulset/helixdb -n helixdb
@@ -159,6 +169,8 @@ HelixDB fences off a second writer with S3 conditional writes. RustFS 1.0.7 and 
 
 Changing `HELIXDB_S3_BACKEND` points HelixDB at another object store, so it starts with an empty database. Nothing is copied, and the old data stays in the old bucket.
 
+With External Secrets Operator, `setup-storage` notices that the Vault path has changed and recreates the ExternalSecret `helixdb-s3`, then waits for the Secret to sync with the new backend's credentials.
+
 Without External Secrets Operator, also delete the old Secret before reinstalling. Otherwise `setup-storage` keeps it, with the old backend's credentials:
 
 ```bash
@@ -209,7 +221,7 @@ just helixdb::test
 
 ```bash
 kubectl delete pod helixdb-0 -n helixdb
-kubectl wait --for=condition=Ready pod/helixdb-0 -n helixdb --timeout=120s
+kubectl rollout status statefulset/helixdb -n helixdb
 kubectl port-forward svc/helixdb -n helixdb 8080:8080
 ```
 
@@ -238,9 +250,8 @@ unset RC_CONFIG_DIR
 For MinIO:
 
 ```bash
-kubectl -n minio exec deploy/minio -- \
-    mc alias set local http://localhost:9000 "$(just minio::root-username)" "$(just minio::root-password)"
-kubectl -n minio exec deploy/minio -- mc ls --recursive local/helixdb/db/
+kubectl -n minio exec deploy/minio -- sh -c \
+    "mc alias set local http://localhost:9000 '$(just minio::root-username)' '$(just minio::root-password)' && mc ls --recursive local/helixdb/db/"
 ```
 
 ### setup-storage can run again
@@ -315,10 +326,8 @@ unset RC_CONFIG_DIR
 For MinIO:
 
 ```bash
-kubectl -n minio exec deploy/minio -- \
-    mc alias set local http://localhost:9000 "$(just minio::root-username)" "$(just minio::root-password)"
-kubectl -n minio exec deploy/minio -- mc admin user remove local helixdb
-kubectl -n minio exec deploy/minio -- mc rb --force local/helixdb
+kubectl -n minio exec deploy/minio -- sh -c \
+    "mc alias set local http://localhost:9000 '$(just minio::root-username)' '$(just minio::root-password)' && mc admin user remove local helixdb && mc rb --force local/helixdb"
 ```
 
 If you use External Secrets Operator, also delete the credentials from Vault. If they remain, the next `setup-storage` assumes the user still exists.

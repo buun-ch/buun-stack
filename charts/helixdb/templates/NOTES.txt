@@ -4,12 +4,13 @@ Connect from inside the cluster:
 
   http://{{ include "helixdb.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
 
+{{- if .Values.networkPolicy.enabled }}
+
 Only pods in this namespace and pods in namespaces labeled
 buun.channel/helixdb-access=true can connect. Allow another namespace with:
 
   just helixdb::allow-namespace <namespace>
+{{- else }}
 
-{{- if .Values.networkPolicy.enabled }}
-
-The NetworkPolicy is enabled. Without the label, connections from other namespaces are dropped.
+The NetworkPolicy is disabled, so any pod in the cluster can connect.
 {{- end }}
